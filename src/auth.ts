@@ -38,9 +38,10 @@ export function createAuth(base: URL, dir: string) {
 
   /**
    * Opens the browser and signs in, returning the Canvas cookie, or `null` if sign-in didn't finish.
-   * `headless` only gets through CWL when a saved login can fill the form.
+   * `headless` only gets through CWL when a saved login can fill the form. `replaceRejected` is for right after CWL
+   * turned the saved login down: like a password manager, the login the person types in the window takes its place.
    */
-  async function signIn(headless: boolean): Promise<string | null> {
+  async function signIn(headless: boolean, replaceRejected = false): Promise<string | null> {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const before = await savedSession();
     const { chromium } = await import('playwright-core'); // dynamic, so serving doesn't load Playwright
@@ -55,6 +56,20 @@ export function createAuth(base: URL, dir: string) {
     if (!ctx) return sessionSavedSince(before);
     try {
       const page = ctx.pages()[0] ?? (await ctx.newPage());
+      let retyped: Login | null = null;
+      if (replaceRejected) {
+        await page.exposeFunction('cwlSubmitted', (username: string, password: string) => {
+          if (page.url().startsWith(CWL) && username && password) retyped = { username, password };
+        });
+        // Reads the CWL form as it's submitted, and only on CWL's own pages.
+        await page.addInitScript(() => {
+          if (location.origin !== 'https://authentication.ubc.ca') return;
+          addEventListener('submit', (e) => {
+            const field = (name: string) => ((e.target as HTMLFormElement).elements.namedItem(name) as HTMLInputElement | null)?.value;
+            (window as any).cwlSubmitted(field('j_username'), field('j_password'));
+          }, true);
+        });
+      }
       await page.goto(base.href, { waitUntil: 'domcontentloaded' });
       const login = await savedLogin();
       const autofill = !!login && page.url().startsWith(CWL);
@@ -68,7 +83,7 @@ export function createAuth(base: URL, dir: string) {
         if (await password.isVisible()) {
           // CWL showed its form again: the saved password is wrong. Retrying it could lock the account.
           await Bun.secrets.delete(SECRET);
-          console.error('CWL turned down the saved login, so it was deleted. Run `login --remember` to save it again.');
+          console.error('CWL turned down the saved login, so it was deleted. The login typed in the window next replaces it.');
           if (headless) return null;
         }
       }
@@ -79,6 +94,7 @@ export function createAuth(base: URL, dir: string) {
         await page.waitForURL(onCanvas, { timeout: headless ? 60_000 : SIGN_IN_WAIT }).catch(() => {});
       }
       if (!onCanvas(new URL(page.url()))) return null;
+      if (retyped) await Bun.secrets.set({ ...SECRET, value: JSON.stringify(retyped) });
 
       const cookie = (await ctx.cookies(base.href)).map((c) => `${c.name}=${c.value}`).join('; ');
       writeFileSync(sessionFile, cookie, { mode: 0o600 });
@@ -106,8 +122,10 @@ export function createAuth(base: URL, dir: string) {
     const saved = await savedSession();
     if (saved && saved !== stale) return saved;
     // Without a saved login only a person can get through CWL, so go straight to the window.
-    const headless = (await savedLogin()) ? await signIn(true) : null;
-    const cookie = headless || (await signIn(false));
+    const hadLogin = !!(await savedLogin());
+    const headless = hadLogin ? await signIn(true) : null;
+    // signIn deletes a login CWL turns down; the person then signs in by hand, and that login replaces it.
+    const cookie = headless || (await signIn(false, hadLogin && !(await savedLogin())));
     if (!cookie) throw new Error('Could not sign in to Canvas. Run `ubc-canvas-mcp login`.');
     return cookie;
   }

@@ -54,7 +54,8 @@ This first asks for your CWL login name and password in the terminal (the passwo
 you type) and saves them to your system keychain (Keychain on macOS, Credential Manager on Windows,
 Secret Service on Linux). The server only ever types them into `authentication.ubc.ca`. If CWL
 turns them down, they're deleted rather than tried again, so a changed password can't lock your
-account: run `login --remember` again with the new one.
+account. The window then opens for you to sign in, and the login you type there is saved in their
+place, the way a password manager updates a changed password.
 
 ### 2. Connect your client
 
