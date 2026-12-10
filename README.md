@@ -50,9 +50,11 @@ To have expired sessions renewed without a window, add `--remember`:
 bun src/cli.ts login --remember
 ```
 
-This saves the CWL login name and password you type in the window to your system keychain
-(Keychain on macOS, Credential Manager on Windows, Secret Service on Linux). It's only saved once
-the login has actually reached Canvas, and it's only ever filled in on `authentication.ubc.ca`.
+This first asks for your CWL login name and password in the terminal (the password isn't shown as
+you type) and saves them to your system keychain (Keychain on macOS, Credential Manager on Windows,
+Secret Service on Linux). The server only ever types them into `authentication.ubc.ca`. If CWL
+turns them down, they're deleted rather than tried again, so a changed password can't lock your
+account: run `login --remember` again with the new one.
 
 ### 2. Connect your client
 

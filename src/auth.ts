@@ -40,7 +40,7 @@ export function createAuth(base: URL, dir: string) {
    * Opens the browser and signs in, returning the Canvas cookie, or `null` if sign-in didn't finish.
    * `headless` only gets through CWL when a saved login can fill the form.
    */
-  async function signIn(headless: boolean, remember: boolean): Promise<string | null> {
+  async function signIn(headless: boolean): Promise<string | null> {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const before = await savedSession();
     const { chromium } = await import('playwright-core'); // dynamic, so serving doesn't load Playwright
@@ -48,35 +48,38 @@ export function createAuth(base: URL, dir: string) {
       .launchPersistentContext(join(dir, 'profile'), { ...browser(), headless, viewport: null })
       .catch((e: Error) => {
         if (/ProcessSingleton|already running/i.test(e.message)) return null;
+        if (/is not found at|Executable doesn't exist/i.test(e.message))
+          throw new Error(`No browser found. Install Chrome${platform() === 'win32' ? ' or Edge' : ''}, or set UBC_CANVAS_BROWSER to the path of another Chromium-based browser (Brave, Helium, Chromium).`);
         throw e;
       });
     if (!ctx) return sessionSavedSince(before);
     try {
       const page = ctx.pages()[0] ?? (await ctx.newPage());
-      let typed: Login | null = null;
-      page.on('request', (r) => {
-        if (r.method() !== 'POST' || !r.url().startsWith(CWL)) return;
-        const form = new URLSearchParams(r.postData() ?? '');
-        const [username, password] = [form.get('j_username'), form.get('j_password')];
-        if (username && password) typed = { username, password };
-      });
-
       await page.goto(base.href, { waitUntil: 'domcontentloaded' });
       const login = await savedLogin();
       const autofill = !!login && page.url().startsWith(CWL);
       if (autofill) {
         await page.locator('input[name=j_username]').fill(login.username);
         await page.locator('input[name=j_password]').fill(login.password);
+        const password = page.locator('input[name=j_password]');
         await page.locator('button[name=_eventId_proceed]').click();
+        await password.waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {});
+        await page.waitForLoadState('domcontentloaded');
+        if (await password.isVisible()) {
+          // CWL showed its form again: the saved password is wrong. Retrying it could lock the account.
+          await Bun.secrets.delete(SECRET);
+          console.error('CWL turned down the saved login, so it was deleted. Run `login --remember` to save it again.');
+          if (headless) return null;
+        }
       }
       if (!onCanvas(new URL(page.url())) && (autofill || !headless)) {
-        if (!headless) console.error('Log in with your CWL in the browser window. It closes by itself when you are done.');
+        if (!headless)
+          console.error(autofill ? 'Approve Duo in the browser window if it asks. It closes by itself when you are done.' : 'Log in with your CWL in the browser window. It closes by itself when you are done.');
         // Duo lets a trusted browser straight through; otherwise this waits for MFA in the window.
         await page.waitForURL(onCanvas, { timeout: headless ? 60_000 : SIGN_IN_WAIT }).catch(() => {});
       }
       if (!onCanvas(new URL(page.url()))) return null;
 
-      if (typed && (remember || login)) await Bun.secrets.set({ ...SECRET, value: JSON.stringify(typed) });
       const cookie = (await ctx.cookies(base.href)).map((c) => `${c.name}=${c.value}`).join('; ');
       writeFileSync(sessionFile, cookie, { mode: 0o600 });
       return cookie;
@@ -103,8 +106,8 @@ export function createAuth(base: URL, dir: string) {
     const saved = await savedSession();
     if (saved && saved !== stale) return saved;
     // Without a saved login only a person can get through CWL, so go straight to the window.
-    const headless = (await savedLogin()) ? await signIn(true, false) : null;
-    const cookie = headless || (await signIn(false, false));
+    const headless = (await savedLogin()) ? await signIn(true) : null;
+    const cookie = headless || (await signIn(false));
     if (!cookie) throw new Error('Could not sign in to Canvas. Run `ubc-canvas-mcp login`.');
     return cookie;
   }
@@ -117,8 +120,15 @@ export function createAuth(base: URL, dir: string) {
       return (current = await renewing);
     },
 
+    /** Signs in in a visible window. `remember` first asks for the CWL login in the terminal and saves it. */
     async login(remember: boolean): Promise<void> {
-      current = await signIn(false, remember);
+      if (remember) {
+        const username = await ask('CWL login name: ');
+        const password = await ask('CWL password (not shown): ', true);
+        if (!username || !password) throw new Error('Login name and password are both needed to remember them.');
+        await Bun.secrets.set({ ...SECRET, value: JSON.stringify({ username, password } satisfies Login) });
+      }
+      current = await signIn(false);
       if (!current) throw new Error('Login did not finish.');
     },
 
@@ -135,4 +145,36 @@ export function createAuth(base: URL, dir: string) {
 function browser() {
   const path = process.env.UBC_CANVAS_BROWSER;
   return path ? { executablePath: path } : { channel: platform() === 'win32' ? 'msedge' : 'chrome' };
+}
+
+/** Reads a line typed in the terminal; `hidden` doesn't echo it. */
+function ask(question: string, hidden = false): Promise<string> {
+  const { stdin, stdout } = process;
+  if (!stdin.isTTY) throw new Error('`login --remember` asks for your CWL login, so run it in a terminal.');
+  stdout.write(question);
+  stdin.setRawMode(true);
+  stdin.resume();
+  return new Promise((resolve) => {
+    let line = '';
+    const onData = (chunk: Buffer) => {
+      for (const ch of chunk.toString('utf8')) {
+        if (ch === '\u0003') process.exit(130); // Ctrl+C
+        if (ch === '\r' || ch === '\n') {
+          stdin.off('data', onData);
+          stdin.setRawMode(false);
+          stdin.pause();
+          stdout.write('\n');
+          return resolve(line.trim());
+        }
+        if (ch === '\u007f' || ch === '\b') {
+          if (line && !hidden) stdout.write('\b \b');
+          line = line.slice(0, -1);
+        } else {
+          line += ch;
+          if (!hidden) stdout.write(ch);
+        }
+      }
+    };
+    stdin.on('data', onData);
+  });
 }
