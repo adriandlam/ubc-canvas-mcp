@@ -18,21 +18,27 @@ const dir = env.UBC_CANVAS_MCP_DIR || join(homedir(), '.ubc-canvas-mcp');
 const auth = createAuth(base, dir);
 const canvas = createCanvas(base, auth.cookie);
 
-switch (process.argv[2] ?? 'serve') {
-  case 'serve':
-    await serve([canvasGet(canvas), canvasReadFile(canvas)]);
-    break;
-  case 'login': {
-    await auth.login(process.argv.includes('--remember'));
-    const me = await canvas.get<{ name: string }>('users/self');
-    console.error(`Signed in as ${me.name}.`);
-    break;
+try {
+  switch (process.argv[2] ?? 'serve') {
+    case 'serve':
+      await serve([canvasGet(canvas), canvasReadFile(canvas)]);
+      break;
+    case 'login': {
+      await auth.login(process.argv.includes('--remember'));
+      const me = await canvas.get<{ name: string }>('users/self');
+      console.log(`Signed in as ${me.name}.`);
+      break;
+    }
+    case 'logout':
+      await auth.logout();
+      console.log('Signed out: removed the browser profile, session and any saved CWL login.');
+      break;
+    default:
+      console.error('usage: ubc-canvas-mcp [serve | login [--remember] | logout]');
+      process.exit(1);
   }
-  case 'logout':
-    await auth.logout();
-    console.error('Signed out: removed the browser profile, session and any saved CWL login.');
-    break;
-  default:
-    console.error('usage: ubc-canvas-mcp [serve | login [--remember] | logout]');
-    process.exit(1);
+} catch (e) {
+  // A command-line failure is for a person: the message, not a stack trace.
+  console.error((e as Error).message);
+  process.exit(1);
 }

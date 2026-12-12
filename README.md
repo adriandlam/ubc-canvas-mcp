@@ -13,7 +13,7 @@ signs in the way you do: through CWL in a real browser.
 with CWL and MFA once. The server then makes plain HTTPS requests to the Canvas API with that
 session's cookie, so normal calls don't start a browser at all.
 
-When the Canvas session expires and you logged in with `--remember`, the server signs in again in
+When the Canvas session expires and you saved your CWL login, the server signs in again in
 a hidden browser: it fills in your CWL login, and Duo lets it through without MFA for the 30 days
 the browser is trusted. Otherwise, or once Duo wants MFA again, a browser window opens so you can
 sign in, and the request that triggered it carries on once you're done.
@@ -41,18 +41,19 @@ bun src/cli.ts login
 ```
 
 Sign in with your CWL in the window that opens. When Duo asks whether this is your device, say
-yes, so it skips MFA here for 30 days. The window closes by itself and the command prints your
-name.
+yes, so it skips MFA here for 30 days.
 
-To have expired sessions renewed without a window, add `--remember`:
+When you're through, the window asks whether to save your CWL login. Say yes and expired sessions
+are renewed in the background, without a window. The login is kept in your system keychain
+(Keychain on macOS, Credential Manager on Windows, Secret Service on Linux) and only ever typed into
+`authentication.ubc.ca`. The window then closes and the command prints your name.
+`login --remember` saves the login without asking.
 
-```sh
-bun src/cli.ts login --remember
-```
+You can also skip this step: the first time Claude uses Canvas, the same window opens by itself.
 
-This saves the CWL login name and password you type in the window to your system keychain
-(Keychain on macOS, Credential Manager on Windows, Secret Service on Linux). It's only saved once
-the login has actually reached Canvas, and it's only ever filled in on `authentication.ubc.ca`.
+If CWL ever turns the saved login down, after a password change say, it's deleted rather than
+tried again, so it can't lock your account. The window opens, and the login you type there is
+saved in its place.
 
 ### 2. Connect your client
 
